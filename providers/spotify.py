@@ -14,6 +14,10 @@ class SpotifyProvider(BaseProvider):
     # Padrão de URL para links do Spotify (track, album, playlist, etc.)
     SPOTIFY_REGEX = re.compile(r'^(https?://)?open\.spotify\.com/.+')
 
+    name = 'Spotify'
+    color = discord.Color.from_rgb(24, 216, 96)
+    icon_file = 'spotify-icon.png'
+
     def __init__(self) -> None:
         load_dotenv()
 
@@ -23,18 +27,6 @@ class SpotifyProvider(BaseProvider):
                 client_secret=os.getenv('SPOTIPY_CLIENT_SECRET')
             )
         )
-
-    @property
-    def name(self) -> str:
-        return 'Spotify'
-
-    @property
-    def color(self) -> discord.Color:
-        return discord.Color.from_rgb(24, 216, 96)
-
-    @property
-    def icon_file(self) -> str:
-        return 'spotify-icon.png'
 
     @classmethod
     def matches(cls, url: str) -> bool:
