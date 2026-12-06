@@ -13,20 +13,12 @@ class DeezerProvider(BaseProvider):
     DEEZER_REGEX = re.compile(r'^(https?://)?((www\.|link\.)?deezer\.com|deezer\.page\.link)/.+')
     SHORT_LINK_REGEX = re.compile(r'^(https?://)?(link\.deezer\.com|deezer\.page\.link)/.+')
 
+    name = 'Deezer'
+    color = discord.Color.from_rgb(161, 56, 255)
+    icon_file = 'deezer-icon.png'
+
     def __init__(self) -> None:
         self.client = deezer.Client()
-
-    @property
-    def name(self) -> str:
-        return 'Deezer'
-
-    @property
-    def color(self) -> discord.Color:
-        return discord.Color.from_rgb(161, 56, 255)
-
-    @property
-    def icon_file(self) -> str:
-        return 'deezer-icon.png'
 
     @classmethod
     def matches(cls, url: str) -> bool:

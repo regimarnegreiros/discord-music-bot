@@ -13,17 +13,9 @@ class YouTubeProvider(BaseProvider):
     YOUTUBE_REGEX = re.compile(r'^(https?://)?(www\.|music\.)?(youtube\.com|youtu\.be)/.+')
     PLAYLIST_REGEX = re.compile(r'^(https?://)?(www\.|music\.)?youtube\.com/(playlist\?|.*[?&]list=)[A-Za-z0-9_-]+')
 
-    @property
-    def name(self) -> str:
-        return 'YouTube'
-
-    @property
-    def color(self) -> discord.Color:
-        return discord.Color.from_rgb(255, 0, 0)
-
-    @property
-    def icon_file(self) -> str:
-        return 'youtube-icon.png'
+    name = 'YouTube'
+    color = discord.Color.from_rgb(255, 0, 0)
+    icon_file = 'youtube-icon.png'
 
     @classmethod
     def matches(cls, url: str) -> bool:
