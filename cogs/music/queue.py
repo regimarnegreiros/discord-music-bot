@@ -1,30 +1,41 @@
 import discord
 from discord.ext import commands
-from utils.is_url import *
-from utils.queue_manager import queue_manager
-from utils.send_embed import *
+from core.session import guild_manager
+from models.song import Song
+from utils.send_embed import send_simple_embed
 
 class QueueView(discord.ui.View):
-    def __init__(self, ctx: commands.Context, queue: list):
+    def __init__(self, ctx: commands.Context, queue: list[Song]):
         super().__init__(timeout=60)
         self.ctx = ctx
         self.queue = queue
         self.page = 0
-        self.items_per_page = 10  # número de músicas por página
-        self.max_page = (len(queue) - 1) // self.items_per_page
+        self.items_per_page = 10
 
-        # Desabilita todos os botões se houver apenas uma página
-        if self.max_page == 0:
-            for button in self.children:
-                button.disabled = True
+        self.update_buttons()
 
-    async def send_queue_page(self):
-        # Verifica se a fila está vazia
+    @property
+    def max_page(self) -> int:
+        """Retorna o índice da última página com base no tamanho atual da fila."""
+        return max(0, (len(self.queue) - 1) // self.items_per_page)
+
+    def update_buttons(self) -> None:
+        """Habilita ou desabilita os botões de paginação conforme a página atual."""
+        at_start = self.page <= 0
+        at_end = self.page >= self.max_page
+
+        self.first_page.disabled = at_start
+        self.previous_page.disabled = at_start
+        self.next_page.disabled = at_end
+        self.last_page.disabled = at_end
+
+    async def send_queue_page(self) -> None:
         if not self.queue:
             embed = discord.Embed(
-                description="A fila de músicas está vazia. Adicione algumas músicas para ver a lista!",
+                description='A fila de músicas está vazia. Adicione algumas músicas para ver a lista!',
                 color=discord.Color.blue()
             )
+
             if hasattr(self, 'message'):
                 await self.message.edit(content=None, embed=embed, view=None)
             else:
@@ -33,91 +44,86 @@ class QueueView(discord.ui.View):
 
         start = self.page * self.items_per_page
         end = start + self.items_per_page
-        queue_list = '\n'.join([f'{idx+1}. {song_info["title"]}' for idx, song_info in enumerate(self.queue[start:end], start=start)])
+        queue_list = '\n'.join(
+            f'{idx + 1}. {song.title}'
+            for idx, song in enumerate(self.queue[start:end], start=start)
+        )
+
         remaining_songs = len(self.queue) - end
-        message_content = f'```{queue_list}```'
+        content = f'```{queue_list}```'
+
         if remaining_songs > 0:
-            message_content += f'```\n...e mais {remaining_songs} músicas na fila.```'
+            content += f'```\n...e mais {remaining_songs} músicas na fila.```'
 
         if not hasattr(self, 'message'):
-            self.message = await self.ctx.send(content=message_content, view=self, silent=True)
+            self.message = await self.ctx.send(content=content, view=self, silent=True)
         else:
-            await self.message.edit(content=message_content, embed=None, view=self)
+            await self.message.edit(content=content, embed=None, view=self)
 
-    @discord.ui.button(label="<<", style=discord.ButtonStyle.blurple, disabled=True)
+    async def _go_to_page(self, interaction: discord.Interaction, target_page: int) -> None:
+        """Atualiza a página respeitando os limites da fila e redesenha a mensagem."""
+        self.page = max(0, min(target_page, self.max_page))
+        self.update_buttons()
+
+        await self.send_queue_page()
+        await interaction.response.defer()
+
+    @discord.ui.button(label='<<', style=discord.ButtonStyle.blurple)
     async def first_page(self, interaction: discord.Interaction, button: discord.ui.Button):
-        self.page = 0
-        await self.update_buttons()
-        await self.send_queue_page()
-        await interaction.response.defer()
+        await self._go_to_page(interaction, 0)
 
-    @discord.ui.button(label="<", style=discord.ButtonStyle.gray, disabled=True)
+    @discord.ui.button(label='<', style=discord.ButtonStyle.gray)
     async def previous_page(self, interaction: discord.Interaction, button: discord.ui.Button):
-        self.page -= 1
-        self.max_page = (len(self.queue) - 1) // self.items_per_page
-        if self.page > self.max_page:
-            self.page = self.max_page
-        await self.update_buttons()
-        await self.send_queue_page()
-        await interaction.response.defer()
+        await self._go_to_page(interaction, self.page - 1)
 
-    @discord.ui.button(label=">", style=discord.ButtonStyle.gray)
+    @discord.ui.button(label='>', style=discord.ButtonStyle.gray)
     async def next_page(self, interaction: discord.Interaction, button: discord.ui.Button):
-        self.page += 1
-        self.max_page = (len(self.queue) - 1) // self.items_per_page
-        if self.page > self.max_page:
-            self.page = self.max_page
-        await self.update_buttons()
-        await self.send_queue_page()
-        await interaction.response.defer()
+        await self._go_to_page(interaction, self.page + 1)
 
-    @discord.ui.button(label=">>", style=discord.ButtonStyle.blurple)
+    @discord.ui.button(label='>>', style=discord.ButtonStyle.blurple)
     async def last_page(self, interaction: discord.Interaction, button: discord.ui.Button):
-        self.page = self.max_page
-        self.max_page = (len(self.queue) - 1) // self.items_per_page
-        if self.page > self.max_page:
-            self.page = self.max_page
-        await self.update_buttons()
-        await self.send_queue_page()
-        await interaction.response.defer()
-
-    async def update_buttons(self):
-        self.children[0].disabled = self.page <= 0
-        self.children[1].disabled = self.page <= 0
-        self.children[2].disabled = self.page >= self.max_page
-        self.children[3].disabled = self.page >= self.max_page
+        await self._go_to_page(interaction, self.max_page)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return interaction.user == self.ctx.author
 
-    async def on_timeout(self):
-        # Remove a view (desabilitando os botões) e edita a mensagem para indicar que expirou
+    async def on_timeout(self) -> None:
         for item in self.children:
             item.disabled = True
-        if hasattr(self, 'message'):
-            embed = discord.Embed(
-                description="Tempo esgotado! Utilize o comando novamente para ver a fila.",
-                color=discord.Color.blue()
-            )
+
+        if not hasattr(self, 'message'):
+            return
+
+        embed = discord.Embed(
+            description='Tempo esgotado! Utilize o comando novamente para ver a fila.',
+            color=discord.Color.blue()
+        )
+
+        try:
             await self.message.edit(content=None, embed=embed, view=None)
+        except discord.HTTPException:
+            pass
+
 
 class Queue(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
-        super().__init__()
 
     @commands.hybrid_command(aliases=['fila', 'q'], description="Mostra a fila de músicas.")
     async def queue(self, ctx: commands.Context):
-        queue = queue_manager.get_queue(ctx.guild.id)
-        if not queue:
+        session = guild_manager.get(ctx.guild.id, ctx.channel)
+
+        if not session.queue.upcoming:
             await send_simple_embed(
-                ctx, "A fila de músicas está vazia. Adicione algumas músicas para ver a lista!",
+                ctx,
+                'A fila de músicas está vazia. Adicione algumas músicas para ver a lista!',
                 discord.Color.blue()
             )
             return
-        
-        view = QueueView(ctx, queue)
+
+        view = QueueView(ctx, session.queue.upcoming)
         await view.send_queue_page()
+
 
 async def setup(bot):
     await bot.add_cog(Queue(bot))
