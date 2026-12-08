@@ -1,6 +1,5 @@
 import discord
 from discord.ext import commands
-from discord import app_commands
 import os
 import asyncio
 from pathlib import Path
@@ -19,12 +18,17 @@ bot = commands.Bot(command_prefix=PREFIX, intents=permissions)
 
 async def load_cogs():
     for path in sorted(Path('cogs').rglob('*.py')):
-        if not path.name.startswith('_'):
-            module = '.'.join(path.with_suffix('').parts)
-            try:
-                await bot.load_extension(module)
-            except Exception as e:
-                print(f'Erro ao carregar cog {module}: {e}')
+        if path.name.startswith('_'):
+            continue
+
+        module = '.'.join(path.with_suffix('').parts)
+        if module in bot.extensions:
+            continue
+
+        try:
+            await bot.load_extension(module)
+        except Exception as e:
+            print(f'Erro ao carregar cog {module}: {e}')
 
 
 ## Comandos gerais:
