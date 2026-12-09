@@ -14,6 +14,9 @@ from utils.send_embed import send_simple_embed
 class GuildSession:
     """Mantém o estado isolado de fila, voz e mensagens de um servidor do Discord."""
 
+    # Limite de falhas seguidas ao carregar faixas antes de interromper e preservar o restante da fila
+    MAX_CONSECUTIVE_FAILURES = 3
+
     def __init__(self, guild_id: int, resolver: BaseResolver | None = None) -> None:
         self.guild_id: int = guild_id
         self.queue: TrackQueue = TrackQueue()
@@ -25,12 +28,22 @@ class GuildSession:
 
         # Token incremental que invalida callbacks antigos quando stop(), disconnect() ou play_previous() interrompe o áudio
         self._play_token: int = 0
+        self._finished_token: int = 0
         self._loop: asyncio.AbstractEventLoop | None = None
+
+        # Serializa transições de reprodução (play_next, play_previous, stop e disconnect)
+        self._play_lock: asyncio.Lock = asyncio.Lock()
+        self._is_loading: bool = False
 
     @property
     def is_playing(self) -> bool:
         """Indica se há áudio sendo reproduzido atualmente no canal de voz."""
         return bool(self.voice_client and self.voice_client.is_playing())
+
+    @property
+    def is_busy(self) -> bool:
+        """Indica se há áudio tocando ou uma transição de faixa em andamento."""
+        return self.is_playing or self._is_loading
 
     async def clear_now_playing_msg(self) -> None:
         """Remove a mensagem anterior de 'Tocando agora', ignorando caso já tenha sido apagada."""
@@ -49,6 +62,8 @@ class GuildSession:
         """Callback executado em thread separada pelo discord.py ao finalizar o áudio."""
         if error:
             print(f'Erro durante a reprodução (guild {self.guild_id}): {error}')
+
+        self._finished_token = token
 
         if token != self._play_token:
             return
@@ -97,6 +112,10 @@ class GuildSession:
         if not self.voice_client or not self.voice_client.is_connected():
             return False
 
+        # O token é gerado antes do resolve para que stop() e disconnect() invalidem a transição em andamento
+        self._play_token += 1
+        token = self._play_token
+
         await self.clear_now_playing_msg()
 
         try:
@@ -104,6 +123,9 @@ class GuildSession:
         except Exception as e:
             print(f'Erro ao resolver áudio ({song.title}): {e}')
             stream_url = None
+
+        if token != self._play_token:
+            return False
 
         if not stream_url:
             if self.text_channel:
@@ -119,8 +141,6 @@ class GuildSession:
             return False
 
         self._loop = asyncio.get_running_loop()
-        self._play_token += 1
-        token = self._play_token
 
         source = discord.FFmpegPCMAudio(stream_url, **FFMPEG_OPTIONS)
         self.voice_client.play(source, after=lambda err, t=token: self._after_play(err, t))
@@ -132,7 +152,16 @@ class GuildSession:
             if icon_file:
                 send_kwargs['file'] = icon_file
 
-            self.now_playing_msg = await self.text_channel.send(**send_kwargs)
+            msg = await self.text_channel.send(**send_kwargs)
+
+            # Se a faixa falhou ou foi interrompida durante o envio, descarta o embed em vez de deixá-lo órfão
+            if token != self._play_token or self._finished_token == token:
+                try:
+                    await msg.delete()
+                except discord.HTTPException:
+                    pass
+            else:
+                self.now_playing_msg = msg
 
         print(f'{COLOR["BLUE"]}Tocando agora: {COLOR["RESET"]}{song.title}')
 
@@ -146,8 +175,24 @@ class GuildSession:
         if text_channel is not None:
             self.text_channel = text_channel
 
-        if not self.voice_client or not self.voice_client.is_connected():
-            return None
+        async with self._play_lock:
+            if not self.voice_client or not self.voice_client.is_connected():
+                return None
+
+            # Outra transição já iniciou o áudio enquanto esta aguardava o lock
+            if self.voice_client.is_playing() or self.voice_client.is_paused():
+                return None
+
+            self._is_loading = True
+
+            try:
+                return await self._advance_queue()
+            finally:
+                self._is_loading = False
+
+    async def _advance_queue(self) -> Song | None:
+        """Percorre a fila até tocar uma faixa, interrompendo após falhas consecutivas."""
+        failures = 0
 
         while True:
             song = self.queue.next()
@@ -163,11 +208,31 @@ class GuildSession:
                     )
                 return None
 
+            expected_token = self._play_token + 1
+
             if await self._play_song(song):
                 return song
 
-            # Interrompe o loop caso o canal de voz tenha caído durante a tentativa
-            if not self.voice_client or not self.voice_client.is_connected():
+            # Interrompe se stop()/disconnect() invalidou a transição ou o canal de voz caiu
+            if (
+                self._play_token != expected_token
+                or not self.voice_client
+                or not self.voice_client.is_connected()
+            ):
+                return None
+
+            failures += 1
+
+            if failures >= self.MAX_CONSECUTIVE_FAILURES:
+                await self.clear_now_playing_msg()
+
+                if self.text_channel:
+                    await send_simple_embed(
+                        self.text_channel,
+                        'Reprodução interrompida após várias falhas consecutivas ao carregar músicas. '
+                        'O restante da fila foi preservado.',
+                        discord.Color.red()
+                    )
                 return None
 
     async def play_previous(
@@ -178,52 +243,62 @@ class GuildSession:
         if text_channel is not None:
             self.text_channel = text_channel
 
-        if not self.voice_client or not self.voice_client.is_connected():
-            return None
+        async with self._play_lock:
+            if not self.voice_client or not self.voice_client.is_connected():
+                return None
 
-        song = self.queue.previous()
+            song = self.queue.previous()
 
-        if not song:
-            return None
+            if not song:
+                return None
 
-        if self.voice_client.is_playing() or self.voice_client.is_paused():
-            self._play_token += 1
-            self.voice_client.stop()
+            self._is_loading = True
 
-        if await self._play_song(song):
-            return song
+            try:
+                if self.voice_client.is_playing() or self.voice_client.is_paused():
+                    self._play_token += 1
+                    self.voice_client.stop()
 
-        return None
+                if await self._play_song(song):
+                    return song
+
+                return None
+            finally:
+                self._is_loading = False
 
     async def stop(self) -> None:
         """Interrompe a reprodução atual e limpa as próximas faixas da fila."""
-        self.queue.clear()
-        self.queue.current = None
+        # Invalida antes do lock para abortar qualquer resolve() em andamento
+        self._play_token += 1
 
-        if self.voice_client and (self.voice_client.is_playing() or self.voice_client.is_paused()):
-            self._play_token += 1
-            self.voice_client.stop()
+        async with self._play_lock:
+            self.queue.clear()
+            self.queue.current = None
 
-        await self.clear_now_playing_msg()
+            if self.voice_client and (self.voice_client.is_playing() or self.voice_client.is_paused()):
+                self.voice_client.stop()
+
+            await self.clear_now_playing_msg()
 
     async def disconnect(self) -> None:
         """Desconecta do canal de voz preservando a sessão e a fila para futuras reconexões."""
-        if self.queue.current:
-            self.queue.upcoming.insert(0, self.queue.current)
-            self.queue.current = None
+        self._play_token += 1
 
-        if self.voice_client:
-            self._play_token += 1
+        async with self._play_lock:
+            if self.queue.current:
+                self.queue.upcoming.insert(0, self.queue.current)
+                self.queue.current = None
 
-            if self.voice_client.is_playing() or self.voice_client.is_paused():
-                self.voice_client.stop()
+            if self.voice_client:
+                if self.voice_client.is_playing() or self.voice_client.is_paused():
+                    self.voice_client.stop()
 
-            if self.voice_client.is_connected():
-                await self.voice_client.disconnect()
+                if self.voice_client.is_connected():
+                    await self.voice_client.disconnect()
 
-            self.voice_client = None
+                self.voice_client = None
 
-        await self.clear_now_playing_msg()
+            await self.clear_now_playing_msg()
 
 
 class GuildManager:
@@ -252,6 +327,14 @@ class GuildManager:
     def remove(self, guild_id: int) -> GuildSession | None:
         """Remove e descarta a sessão do servidor (usado apenas ao sair por inatividade)."""
         return self._sessions.pop(guild_id, None)
+
+    async def disconnect_all(self) -> None:
+        """Desconecta todas as sessões de voz ativas durante o encerramento do bot."""
+        for session in list(self._sessions.values()):
+            try:
+                await session.disconnect()
+            except Exception as e:
+                print(f'Erro ao desconectar sessão (guild {session.guild_id}): {e}')
 
 
 guild_manager = GuildManager()
