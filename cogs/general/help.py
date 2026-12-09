@@ -40,6 +40,7 @@ class Help(commands.Cog):
             "💎 Comandos Básicos": [
                 ('play', 'play [link/nome]'),
                 ('skip', None),
+                ('previous', None),
                 ('stop', None),
                 ('queue', None),
             ],

@@ -1,7 +1,7 @@
-discord.py 
-yt-dlp 
-spotipy 
+discord.py[voice]
+davey>=0.1.6,<0.2
+yt-dlp[default]
+spotipy
 deezer-python
-pynacl 
 python-dotenv
-davey
+requests
