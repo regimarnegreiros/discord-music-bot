@@ -15,7 +15,7 @@ class Stop(commands.Cog):
         if not ctx.interaction:
             await ctx.message.add_reaction('🛑')
 
-        if session.is_playing or session.queue.upcoming:
+        if session.is_busy or session.queue.upcoming:
             await session.stop()
 
             if ctx.interaction:

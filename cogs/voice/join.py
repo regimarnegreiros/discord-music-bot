@@ -39,7 +39,7 @@ class Join(commands.Cog):
             session.queue.current = None
 
         # Retoma automaticamente a fila preservada do servidor ao reconectar
-        if not session.is_playing and session.queue.upcoming:
+        if not session.is_busy and session.queue.upcoming:
             await session.play_next(ctx.channel)
 
         if ctx.interaction:

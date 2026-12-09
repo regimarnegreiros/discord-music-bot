@@ -53,5 +53,5 @@ async def enqueue_and_play(
 
         await send_simple_embed(ctx, message, provider.color)
 
-    if not session.is_playing:
+    if not session.is_busy:
         await session.play_next(ctx.channel)
