@@ -4,6 +4,7 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: discord-music-bot
+    init: true
     restart: unless-stopped
     env_file:
       - .env
