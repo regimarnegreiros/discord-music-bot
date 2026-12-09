@@ -328,5 +328,13 @@ class GuildManager:
         """Remove e descarta a sessão do servidor (usado apenas ao sair por inatividade)."""
         return self._sessions.pop(guild_id, None)
 
+    async def disconnect_all(self) -> None:
+        """Desconecta todas as sessões de voz ativas durante o encerramento do bot."""
+        for session in list(self._sessions.values()):
+            try:
+                await session.disconnect()
+            except Exception as e:
+                print(f'Erro ao desconectar sessão (guild {session.guild_id}): {e}')
+
 
 guild_manager = GuildManager()
