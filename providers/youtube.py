@@ -10,8 +10,8 @@ class YouTubeProvider(BaseProvider):
     """Provedor responsável pela extração de metadados do YouTube."""
 
     # Padrões de URL para vídeos e playlists do YouTube
-    YOUTUBE_REGEX = re.compile(r'^(https?://)?(www\.|music\.)?(youtube\.com|youtu\.be)/.+')
-    PLAYLIST_REGEX = re.compile(r'^(https?://)?(www\.|music\.)?youtube\.com/(playlist\?|.*[?&]list=)[A-Za-z0-9_-]+')
+    YOUTUBE_REGEX = re.compile(r'^(https?://)?(www\.|music\.|m\.)?(youtube\.com|youtu\.be)/.+')
+    PLAYLIST_REGEX = re.compile(r'^(https?://)?(www\.|music\.|m\.)?youtube\.com/(playlist\?|.*[?&]list=)[A-Za-z0-9_-]+')
 
     name = 'YouTube'
     color = discord.Color.from_rgb(255, 0, 0)
@@ -21,6 +21,20 @@ class YouTubeProvider(BaseProvider):
     def matches(cls, url: str) -> bool:
         """Verifica se a URL pertence ao domínio do YouTube sem precisar instanciar a classe."""
         return cls.YOUTUBE_REGEX.match(url) is not None
+
+    def _normalize_url(self, url: str) -> str:
+        """Converte music.youtube.com e m.youtube.com para www.youtube.com, evitando o redirect do yt-dlp."""
+        return re.sub(
+            r'^(https?://)?(?:music|m)\.youtube\.com',
+            lambda m: f"{m.group(1) or 'https://'}www.youtube.com",
+            url,
+            flags=re.IGNORECASE
+        )
+
+    def _extract_info(self, query: str, options: dict) -> dict | None:
+        """Executa a extração síncrona com fechamento seguro do cliente YoutubeDL."""
+        with yt_dlp.YoutubeDL(options) as ydl:
+            return ydl.extract_info(query, download=False)
 
     def _entry_to_song(self, entry: dict, requester: discord.Member) -> Song:
         """Converte o dicionário bruto retornado pelo yt-dlp em uma instância padronizada de Song."""
@@ -46,9 +60,9 @@ class YouTubeProvider(BaseProvider):
     async def search(self, query: str, requester: discord.Member) -> list[Song]:
         """Busca textual rápida via 'ytsearch:', ignorando transmissões ao vivo."""
         info = await asyncio.to_thread(
-            yt_dlp.YoutubeDL(YDL_OPTIONS_FLAT).extract_info,
+            self._extract_info,
             f"ytsearch:{query}",
-            download=False
+            YDL_OPTIONS_FLAT
         )
 
         if not info or not info.get('entries'):
@@ -59,9 +73,9 @@ class YouTubeProvider(BaseProvider):
         # Se o primeiro resultado for uma live stream, refaz a busca excluindo lives
         if first.get('live_status') == 'is_live':
             info = await asyncio.to_thread(
-                yt_dlp.YoutubeDL(YDL_OPTIONS_FLAT).extract_info,
+                self._extract_info,
                 f"ytsearch:{query} -live",
-                download=False
+                YDL_OPTIONS_FLAT
             )
             if not info or not info.get('entries'):
                 return []
@@ -72,9 +86,9 @@ class YouTubeProvider(BaseProvider):
     async def get_track(self, url_or_id: str, requester: discord.Member) -> Song | None:
         """Obtém os metadados de um único vídeo do YouTube."""
         info = await asyncio.to_thread(
-            yt_dlp.YoutubeDL(YDL_OPTIONS).extract_info,
-            url_or_id,
-            download=False
+            self._extract_info,
+            self._normalize_url(url_or_id),
+            YDL_OPTIONS
         )
 
         if not info:
@@ -85,9 +99,9 @@ class YouTubeProvider(BaseProvider):
     async def get_playlist(self, url_or_id: str, requester: discord.Member) -> list[Song]:
         """Extrai apenas os metadados em lote de uma playlist (modo flat, sem baixar áudio antecipado)."""
         info = await asyncio.to_thread(
-            yt_dlp.YoutubeDL(YDL_OPTIONS_FLAT).extract_info,
-            url_or_id,
-            download=False
+            self._extract_info,
+            self._normalize_url(url_or_id),
+            YDL_OPTIONS_FLAT
         )
 
         if not info or not info.get('entries'):
