@@ -13,6 +13,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libopus0 \
     && rm -rf /var/lib/apt/lists/*
 
+# Instala runtime JavaScript Deno para extração EJS do yt-dlp no YouTube
+COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
+
 # Instala dependências Python em camada separada para aproveitar cache do Docker
 COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip && \
