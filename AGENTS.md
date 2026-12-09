@@ -11,7 +11,7 @@ Este arquivo define a arquitetura, o estilo de código e o fluxo de trabalho des
 ## 2. Fluxo de Trabalho (Git & GitHub)
 
 - **Planejamento antes da execução**: para tarefas não triviais ou issues, apresente primeiro o plano de ação resumido e aguarde aprovação.
-- **Branch por issue**: crie uma branch dedicada (`issue-XX/descricao-curta`) a partir da branch de integração ativa (`refactor/base`, ou `main` quando não houver branch de integração aberta). **Não altere a `main` diretamente.**
+- **Branch por issue**: crie uma branch dedicada (`issue-XX/descricao-curta`) a partir da `main` (ou de uma branch de integração dedicada, quando houver alguma aberta). **Não altere a `main` diretamente.**
 - **Aprovação obrigatória antes de commitar**:
   - Após implementar e validar as alterações, adicione-as ao *stage* (`git add`) **sem fazer commit**.
   - Apresente um resumo objetivo do que foi alterado, o resultado dos testes e uma sugestão de mensagem de commit.
@@ -19,7 +19,7 @@ Este arquivo define a arquitetura, o estilo de código e o fluxo de trabalho des
 - **Padrão de commits**: Conventional Commits conciso em **uma única linha** (ex.: `fix(ffmpeg): corrige timeout e melhora reconexao tls`, `feat(cogs): adiciona comando previous`).
 - **Fechamento após aprovação do commit**:
   1. Executar `git commit` e `git push -u origin <branch>`.
-  2. Abrir Pull Request direcionado à branch base ativa (`refactor/base` ou `main`), referenciando a issue (`Closes #XX`).
+  2. Abrir Pull Request direcionado à `main` (ou à branch de integração ativa, quando houver), referenciando a issue (`Closes #XX`).
   3. Mesclar o PR (`gh pr merge <num> --merge`).
   4. Conferir o status da issue e fechá-la explicitamente (`gh issue close <XX>`) caso o merge não seja na branch padrão.
   5. Atualizar a branch base local (`git checkout <base>` + `git pull`) e remover a branch da feature local (`git branch -d`) e remotamente (`git push origin --delete`).
