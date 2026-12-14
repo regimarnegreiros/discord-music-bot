@@ -6,6 +6,7 @@ import yt_dlp
 from config.ydl import YDL_OPTIONS
 from models.song import Song
 from resolvers.base import BaseResolver
+from providers.youtube import YouTubeProvider
 
 class YTDLPResolver(BaseResolver):
     """Extrator de stream de áudio sob demanda utilizando yt-dlp."""
@@ -93,7 +94,9 @@ class YTDLPResolver(BaseResolver):
         )
 
         # Playlists flat do YouTube podem chegar sem thumbnail nos metadados iniciais
-        if not song.thumbnail and info.get('thumbnail'):
-            song.thumbnail = info['thumbnail']
+        if song.platform == 'YouTube' and not song.thumbnail:
+            thumbnail = YouTubeProvider.select_thumbnail(info)
+            if thumbnail:
+                song.thumbnail = thumbnail
 
         return stream_url
