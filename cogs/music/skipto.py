@@ -28,6 +28,7 @@ class SkipTo(commands.Cog):
 
         target = upcoming[index - 1]
         del upcoming[:index - 1]
+        session.refresh_preloads()
 
         # Aciona play_next() automaticamente, tocando agora a faixa na posição 0
         session.voice_client.stop()

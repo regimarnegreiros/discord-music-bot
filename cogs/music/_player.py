@@ -55,3 +55,5 @@ async def enqueue_and_play(
 
     if not session.is_busy:
         await session.play_next(ctx.channel)
+    else:
+        session.refresh_preloads()

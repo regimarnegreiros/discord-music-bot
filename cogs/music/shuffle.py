@@ -20,6 +20,7 @@ class Shuffle(commands.Cog):
             return
 
         session.queue.shuffle()
+        session.refresh_preloads()
         await send_simple_embed(ctx, 'A fila de músicas foi embaralhada!', discord.Color.blue())
 
 

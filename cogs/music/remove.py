@@ -18,6 +18,7 @@ class Remove(commands.Cog):
             await send_simple_embed(ctx, 'Índice inválido. Por favor, forneça um índice válido.', discord.Color.red())
             return
 
+        session.refresh_preloads()
         await send_simple_embed(ctx, f'Removido da fila: **{removed_song.title}**', discord.Color.blue())
 
 

@@ -12,6 +12,7 @@ class ClearQueue(commands.Cog):
         session = guild_manager.get(ctx.guild.id, ctx.channel)
 
         session.queue.clear()
+        session.refresh_preloads()
         await send_simple_embed(ctx, 'A fila foi limpa!', discord.Color.blue())
 
 
