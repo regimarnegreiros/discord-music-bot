@@ -18,6 +18,7 @@ class Move(commands.Cog):
             await send_simple_embed(ctx, 'Índice inválido. Por favor, forneça índices válidos.', discord.Color.red())
             return
 
+        session.refresh_preloads()
         song = session.queue.upcoming[to_index - 1]
         await send_simple_embed(
             ctx,

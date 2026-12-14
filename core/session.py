@@ -35,6 +35,10 @@ class GuildSession:
         self._play_lock: asyncio.Lock = asyncio.Lock()
         self._is_loading: bool = False
 
+        # Controle isolado por servidor das tasks de pré-carregamento fora do _play_lock
+        self._preload_tasks: dict[int, asyncio.Task[str | None]] = {}
+        self._preload_semaphore: asyncio.Semaphore = asyncio.Semaphore(1)
+
     @property
     def is_playing(self) -> bool:
         """Indica se há áudio sendo reproduzido atualmente no canal de voz."""
@@ -58,10 +62,17 @@ class GuildSession:
         except discord.HTTPException:
             pass
 
-    def _after_play(self, error: Exception | None, token: int) -> None:
+    def _after_play(
+        self,
+        error: Exception | None,
+        token: int,
+        song: Song | None = None
+    ) -> None:
         """Callback executado em thread separada pelo discord.py ao finalizar o áudio."""
         if error:
             print(f'Erro durante a reprodução (guild {self.guild_id}): {error}')
+            if song:
+                song.clear_stream()
 
         self._finished_token = token
 
@@ -107,8 +118,116 @@ class GuildSession:
 
         return embed, icon_file
 
+    def cancel_preloads(self) -> None:
+        """Cancela todas as tasks de pré-carregamento em andamento na sessão."""
+        for task in self._preload_tasks.values():
+            if not task.done():
+                task.cancel()
+
+        self._preload_tasks.clear()
+
+    def refresh_preloads(self) -> None:
+        """Atualiza o pré-carregamento da janela adjacente (upcoming[0] e history[-1])."""
+        if not self.voice_client or not self.voice_client.is_connected():
+            self.cancel_preloads()
+            return
+
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        targets: list[Song] = []
+        if self.queue.upcoming:
+            targets.append(self.queue.upcoming[0])
+
+        if self.queue.history and self.queue.history[-1] not in targets:
+            targets.append(self.queue.history[-1])
+
+        keep_ids = {id(song) for song in targets}
+
+        # Evita cancelar a task de preload que _play_song possa estar aguardando no momento
+        if self._is_loading and self.queue.current:
+            keep_ids.add(id(self.queue.current))
+
+        for song_id, task in list(self._preload_tasks.items()):
+            if song_id not in keep_ids or task.done():
+                self._preload_tasks.pop(song_id, None)
+                if not task.done():
+                    task.cancel()
+
+        for song in targets:
+            if song.has_valid_stream:
+                continue
+
+            song_id = id(song)
+            if song_id in self._preload_tasks:
+                continue
+
+            if song.stream_url:
+                song.clear_stream()
+
+            self._preload_tasks[song_id] = asyncio.create_task(self._preload_song(song))
+
+    async def _preload_song(self, song: Song) -> str | None:
+        """Resolve o stream de uma faixa em segundo plano sem propagar erros para o chat."""
+        song_id = id(song)
+        current_task = asyncio.current_task()
+
+        try:
+            async with self._preload_semaphore:
+                if song.has_valid_stream:
+                    return song.stream_url
+
+                return await self.resolver.resolve(song)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            song.clear_stream()
+            print(f'Erro ao pré-carregar áudio ({song.title}): {e}')
+            return None
+        finally:
+            if self._preload_tasks.get(song_id) is current_task:
+                self._preload_tasks.pop(song_id, None)
+
+    async def _resolve_song(self, song: Song, token: int) -> tuple[str | None, bool]:
+        """Obtém o stream reutilizando cache válido, task em voo ou resolução sob demanda."""
+        if song.has_valid_stream:
+            return song.stream_url, True
+
+        if song.stream_url:
+            song.clear_stream()
+
+        task = self._preload_tasks.get(id(song))
+        if task and not task.done():
+            try:
+                stream_url = await task
+            except asyncio.CancelledError:
+                if not task.cancelled():
+                    raise
+
+                if token != self._play_token:
+                    return None, False
+            else:
+                return stream_url, False
+
+        if token != self._play_token:
+            return None, False
+
+        try:
+            return await self.resolver.resolve(song), False
+        except Exception as e:
+            song.clear_stream()
+            print(f'Erro ao resolver áudio ({song.title}): {e}')
+            return None, False
+
+    def _start_playback(self, song: Song, stream_url: str, token: int) -> None:
+        """Inicia o FFmpegPCMAudio no voice_client associando a faixa ao callback de término."""
+        source = discord.FFmpegPCMAudio(stream_url, **FFMPEG_OPTIONS)
+        self.voice_client.play(source, after=lambda err, t=token, s=song: self._after_play(err, t, s))
+
     async def _play_song(self, song: Song) -> bool:
-        """Resolve o stream sob demanda, inicia o playback e envia o embed no último chat ativo."""
+        """Resolve o stream, inicia o playback, envia o embed e agenda o pré-carregamento."""
         if not self.voice_client or not self.voice_client.is_connected():
             return False
 
@@ -118,11 +237,7 @@ class GuildSession:
 
         await self.clear_now_playing_msg()
 
-        try:
-            stream_url = await self.resolver.resolve(song)
-        except Exception as e:
-            print(f'Erro ao resolver áudio ({song.title}): {e}')
-            stream_url = None
+        stream_url, from_cache = await self._resolve_song(song, token)
 
         if token != self._play_token:
             return False
@@ -142,8 +257,36 @@ class GuildSession:
 
         self._loop = asyncio.get_running_loop()
 
-        source = discord.FFmpegPCMAudio(stream_url, **FFMPEG_OPTIONS)
-        self.voice_client.play(source, after=lambda err, t=token: self._after_play(err, t))
+        try:
+            self._start_playback(song, stream_url, token)
+        except Exception as e:
+            song.clear_stream()
+            started = False
+
+            # Se a URL em cache falhou na abertura do FFmpeg, tenta re-resolver uma vez sob demanda
+            if from_cache:
+                stream_url, _ = await self._resolve_song(song, token)
+
+                if token != self._play_token:
+                    return False
+
+                if stream_url and self.voice_client and self.voice_client.is_connected():
+                    try:
+                        self._start_playback(song, stream_url, token)
+                        started = True
+                    except Exception as retry_err:
+                        song.clear_stream()
+                        e = retry_err
+
+            if not started:
+                print(f'Erro ao iniciar playback ({song.title}): {e}')
+                if token == self._play_token and self.text_channel:
+                    await send_simple_embed(
+                        self.text_channel,
+                        f'Não foi possível reproduzir **{song.title}**.',
+                        discord.Color.red()
+                    )
+                return False
 
         if self.text_channel:
             embed, icon_file = self._build_now_playing(song)
@@ -162,6 +305,9 @@ class GuildSession:
                     pass
             else:
                 self.now_playing_msg = msg
+
+        if token == self._play_token and self._finished_token != token:
+            self.refresh_preloads()
 
         print(f'{COLOR["BLUE"]}Tocando agora: {COLOR["RESET"]}{song.title}')
 
@@ -198,6 +344,7 @@ class GuildSession:
             song = self.queue.next()
 
             if not song:
+                self.refresh_preloads()
                 await self.clear_now_playing_msg()
 
                 if self.text_channel:
@@ -268,10 +415,12 @@ class GuildSession:
 
     async def stop(self) -> None:
         """Interrompe a reprodução atual e limpa as próximas faixas da fila."""
-        # Invalida antes do lock para abortar qualquer resolve() em andamento
+        # Invalida antes do lock para abortar qualquer resolve() ou preload em andamento
         self._play_token += 1
+        self.cancel_preloads()
 
         async with self._play_lock:
+            self.cancel_preloads()
             self.queue.clear()
             self.queue.current = None
 
@@ -283,8 +432,11 @@ class GuildSession:
     async def disconnect(self) -> None:
         """Desconecta do canal de voz preservando a sessão e a fila para futuras reconexões."""
         self._play_token += 1
+        self.cancel_preloads()
 
         async with self._play_lock:
+            self.cancel_preloads()
+
             if self.queue.current:
                 self.queue.upcoming.insert(0, self.queue.current)
                 self.queue.current = None
@@ -326,7 +478,10 @@ class GuildManager:
 
     def remove(self, guild_id: int) -> GuildSession | None:
         """Remove e descarta a sessão do servidor (usado apenas ao sair por inatividade)."""
-        return self._sessions.pop(guild_id, None)
+        session = self._sessions.pop(guild_id, None)
+        if session:
+            session.cancel_preloads()
+        return session
 
     async def disconnect_all(self) -> None:
         """Desconecta todas as sessões de voz ativas durante o encerramento do bot."""
