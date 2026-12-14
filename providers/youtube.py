@@ -22,6 +22,26 @@ class YouTubeProvider(BaseProvider):
         """Verifica se a URL pertence ao domínio do YouTube sem precisar instanciar a classe."""
         return cls.YOUTUBE_REGEX.match(url) is not None
 
+    @staticmethod
+    def select_thumbnail(info: dict) -> str:
+        """Seleciona a capa quadrada (1:1) de maior resolução do yt-dlp, com fallback para thumbnail padrão."""
+        thumbnails = info.get('thumbnails') or []
+
+        square_thumbnails = [
+            thumb for thumb in thumbnails
+            if isinstance(thumb, dict)
+            and thumb.get('url')
+            and type(thumb.get('width')) in (int, float)
+            and type(thumb.get('height')) in (int, float)
+            and thumb['width'] > 0
+            and thumb['width'] == thumb['height']
+        ]
+
+        if square_thumbnails:
+            return max(square_thumbnails, key=lambda thumb: thumb['width'])['url']
+
+        return info.get('thumbnail') or ''
+
     def _normalize_url(self, url: str) -> str:
         """Converte music.youtube.com e m.youtube.com para www.youtube.com, evitando o redirect do yt-dlp."""
         return re.sub(
@@ -54,7 +74,7 @@ class YouTubeProvider(BaseProvider):
             source_url=source_url or '',
             platform='YouTube',
             requester=requester,
-            thumbnail=entry.get('thumbnail', '')
+            thumbnail=self.select_thumbnail(entry)
         )
 
     async def search(self, query: str, requester: discord.Member) -> list[Song]:
