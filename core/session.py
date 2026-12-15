@@ -3,6 +3,7 @@ import asyncio
 import discord
 from config.colors import COLOR
 from config.ffmpeg import FFMPEG_OPTIONS
+from core.audio import PreloadedFFmpegPCMAudio
 from core.queue import TrackQueue
 from models.song import Song
 from providers import PROVIDER_BY_NAME
@@ -34,6 +35,7 @@ class GuildSession:
         # Serializa transições de reprodução (play_next, play_previous, stop e disconnect)
         self._play_lock: asyncio.Lock = asyncio.Lock()
         self._is_loading: bool = False
+        self._warming_source: PreloadedFFmpegPCMAudio | None = None
 
         # Controle isolado por servidor das tasks de pré-carregamento fora do _play_lock
         self._preload_tasks: dict[int, asyncio.Task[str | None]] = {}
@@ -221,10 +223,45 @@ class GuildSession:
             print(f'Erro ao resolver áudio ({song.title}): {e}')
             return None, False
 
-    def _start_playback(self, song: Song, stream_url: str, token: int) -> None:
-        """Inicia o FFmpegPCMAudio no voice_client associando a faixa ao callback de término."""
-        source = discord.FFmpegPCMAudio(stream_url, **FFMPEG_OPTIONS)
-        self.voice_client.play(source, after=lambda err, t=token, s=song: self._after_play(err, t, s))
+    def _abort_warming(self) -> None:
+        """Interrompe imediatamente um pré-aquecimento de FFmpeg em andamento."""
+        source = self._warming_source
+        if source:
+            source.abort()
+
+    async def _start_playback(self, song: Song, stream_url: str, token: int) -> bool:
+        """Pré-aquece o primeiro frame do FFmpeg e inicia o playback no voice_client."""
+        source = PreloadedFFmpegPCMAudio(stream_url, **FFMPEG_OPTIONS)
+        self._warming_source = source
+
+        try:
+            ready = await asyncio.to_thread(source.warmup)
+        except Exception:
+            source.cleanup()
+            raise
+        finally:
+            if self._warming_source is source:
+                self._warming_source = None
+
+        if token != self._play_token or not self.voice_client or not self.voice_client.is_connected():
+            source.cleanup()
+            return False
+
+        if not ready:
+            err = source._current_error or RuntimeError('FFmpeg encerrou antes de produzir áudio.')
+            source.cleanup()
+            raise err
+
+        try:
+            self.voice_client.play(
+                source,
+                after=lambda err, t=token, s=song: self._after_play(err, t, s)
+            )
+        except Exception:
+            source.cleanup()
+            raise
+
+        return True
 
     async def _play_song(self, song: Song) -> bool:
         """Resolve o stream, inicia o playback, envia o embed e agenda o pré-carregamento."""
@@ -258,13 +295,14 @@ class GuildSession:
         self._loop = asyncio.get_running_loop()
 
         try:
-            self._start_playback(song, stream_url, token)
+            if not await self._start_playback(song, stream_url, token):
+                return False
         except Exception as e:
             song.clear_stream()
             started = False
 
             # Se a URL em cache falhou na abertura do FFmpeg, tenta re-resolver uma vez sob demanda
-            if from_cache:
+            if from_cache and token == self._play_token:
                 stream_url, _ = await self._resolve_song(song, token)
 
                 if token != self._play_token:
@@ -272,15 +310,19 @@ class GuildSession:
 
                 if stream_url and self.voice_client and self.voice_client.is_connected():
                     try:
-                        self._start_playback(song, stream_url, token)
+                        if not await self._start_playback(song, stream_url, token):
+                            return False
                         started = True
                     except Exception as retry_err:
                         song.clear_stream()
                         e = retry_err
 
             if not started:
+                if token != self._play_token or not self.voice_client or not self.voice_client.is_connected():
+                    return False
+
                 print(f'Erro ao iniciar playback ({song.title}): {e}')
-                if token == self._play_token and self.text_channel:
+                if self.text_channel:
                     await send_simple_embed(
                         self.text_channel,
                         f'Não foi possível reproduzir **{song.title}**.',
@@ -418,6 +460,7 @@ class GuildSession:
         # Invalida antes do lock para abortar qualquer resolve() ou preload em andamento
         self._play_token += 1
         self.cancel_preloads()
+        self._abort_warming()
 
         async with self._play_lock:
             self.cancel_preloads()
@@ -433,6 +476,7 @@ class GuildSession:
         """Desconecta do canal de voz preservando a sessão e a fila para futuras reconexões."""
         self._play_token += 1
         self.cancel_preloads()
+        self._abort_warming()
 
         async with self._play_lock:
             self.cancel_preloads()
