@@ -1,12 +1,11 @@
-import asyncio
 import re
 import time
 from urllib.parse import parse_qs, urlparse
-import yt_dlp
 from config.ydl import YDL_OPTIONS
 from models.song import Song
 from resolvers.base import BaseResolver
 from providers.youtube import YouTubeProvider
+from utils.ytdlp import extract_info
 
 class YTDLPResolver(BaseResolver):
     """Extrator de stream de áudio sob demanda utilizando yt-dlp."""
@@ -15,11 +14,6 @@ class YTDLPResolver(BaseResolver):
     LIVE_STREAM_TTL = 600.0
     MAX_DURATION_MARGIN = 14400.0
     _EXPIRE_PATH_REGEX = re.compile(r'/expire/(\d+)')
-
-    def _extract(self, query: str) -> dict | None:
-        """Executa a extração síncrona com fechamento seguro do cliente YoutubeDL."""
-        with yt_dlp.YoutubeDL(YDL_OPTIONS) as ydl:
-            return ydl.extract_info(query, download=False)
 
     def _extract_expiry(
         self,
@@ -65,7 +59,7 @@ class YTDLPResolver(BaseResolver):
         else:
             query = f'ytsearch:{song.title}'
 
-        info = await asyncio.to_thread(self._extract, query)
+        info = await extract_info(query, YDL_OPTIONS)
 
         if not info:
             song.clear_stream()

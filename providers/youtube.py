@@ -1,10 +1,9 @@
 import re
-import asyncio
 import discord
-import yt_dlp
 from models.song import Song
 from providers.base import BaseProvider
 from config.ydl import YDL_OPTIONS, YDL_OPTIONS_FLAT
+from utils.ytdlp import extract_info
 
 class YouTubeProvider(BaseProvider):
     """Provedor responsável pela extração de metadados do YouTube."""
@@ -51,11 +50,6 @@ class YouTubeProvider(BaseProvider):
             flags=re.IGNORECASE
         )
 
-    def _extract_info(self, query: str, options: dict) -> dict | None:
-        """Executa a extração síncrona com fechamento seguro do cliente YoutubeDL."""
-        with yt_dlp.YoutubeDL(options) as ydl:
-            return ydl.extract_info(query, download=False)
-
     def _entry_to_song(self, entry: dict, requester: discord.Member) -> Song:
         """Converte o dicionário bruto retornado pelo yt-dlp em uma instância padronizada de Song."""
         # Obtém o autor (pode vir como 'uploader' ou lista 'artists' no yt-dlp)
@@ -79,11 +73,7 @@ class YouTubeProvider(BaseProvider):
 
     async def search(self, query: str, requester: discord.Member) -> list[Song]:
         """Busca textual rápida via 'ytsearch:', ignorando transmissões ao vivo."""
-        info = await asyncio.to_thread(
-            self._extract_info,
-            f"ytsearch:{query}",
-            YDL_OPTIONS_FLAT
-        )
+        info = await extract_info(f"ytsearch:{query}", YDL_OPTIONS_FLAT)
 
         if not info or not info.get('entries'):
             return []
@@ -92,11 +82,7 @@ class YouTubeProvider(BaseProvider):
 
         # Se o primeiro resultado for uma live stream, refaz a busca excluindo lives
         if first.get('live_status') == 'is_live':
-            info = await asyncio.to_thread(
-                self._extract_info,
-                f"ytsearch:{query} -live",
-                YDL_OPTIONS_FLAT
-            )
+            info = await extract_info(f"ytsearch:{query} -live", YDL_OPTIONS_FLAT)
             if not info or not info.get('entries'):
                 return []
             first = info['entries'][0]
@@ -105,11 +91,7 @@ class YouTubeProvider(BaseProvider):
 
     async def get_track(self, url_or_id: str, requester: discord.Member) -> Song | None:
         """Obtém os metadados de um único vídeo do YouTube."""
-        info = await asyncio.to_thread(
-            self._extract_info,
-            self._normalize_url(url_or_id),
-            YDL_OPTIONS
-        )
+        info = await extract_info(self._normalize_url(url_or_id), YDL_OPTIONS)
 
         if not info:
             return None
@@ -118,11 +100,7 @@ class YouTubeProvider(BaseProvider):
 
     async def get_playlist(self, url_or_id: str, requester: discord.Member) -> list[Song]:
         """Extrai apenas os metadados em lote de uma playlist (modo flat, sem baixar áudio antecipado)."""
-        info = await asyncio.to_thread(
-            self._extract_info,
-            self._normalize_url(url_or_id),
-            YDL_OPTIONS_FLAT
-        )
+        info = await extract_info(self._normalize_url(url_or_id), YDL_OPTIONS_FLAT)
 
         if not info or not info.get('entries'):
             return []
