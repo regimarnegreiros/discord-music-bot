@@ -7,6 +7,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from config.settings import PREFIX
 from core.session import guild_manager
+from utils.ytdlp import terminate_all as terminate_ytdlp
 
 
 ## Configuração do bot:
@@ -63,6 +64,7 @@ async def main():
     async def shutdown(sig_name: str) -> None:
         print(f'Sinal {sig_name} recebido. Encerrando o bot de forma segura...')
         await guild_manager.disconnect_all()
+        await terminate_ytdlp()
 
         for vc in list(bot.voice_clients):
             if vc.is_connected():
